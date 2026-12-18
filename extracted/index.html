@@ -296,12 +296,12 @@ body.bp-mode #printPlan{
       <div class="offer">
         <b>OFFRE BASIQUE</b><div class="price">29,90 €</div>
         <p>✓ Étude de marché</p><p>✓ Prévisions financières</p><p>✓ Dossier PDF complet</p>
-        <button class="btn btn-ghost">Choisir cette offre</button>
+        <button type="button" class="btn btn-ghost" onclick="startWizard('basic')">Choisir cette offre</button>
       </div>
       <div class="offer reco"><span class="ribbon">RECOMMANDÉ</span>
         <b>OFFRE AVANCÉE</b><div class="price">49,90 €</div>
         <p>✓ Tout de l’offre Basique</p><p>✓ Analyse approfondie</p><p>✓ Conseils personnalisés</p><p>✓ Plan d’actions détaillé</p>
-        <button class="btn btn-primary">Choisir cette offre</button>
+        <button type="button" class="btn btn-primary" onclick="startWizard('advanced')">Choisir cette offre</button>
       </div>
     </div>
   </div>
@@ -313,6 +313,7 @@ body.bp-mode #printPlan{
       <img src="assets/logo.jpeg" alt="Guadeloupe">
       <div><div class="brand-name">GWADA<span class="g">PROJET</span></div><div class="tag">Parle-nous de ton projet</div></div>
     </div>
+    <p id="chosenOfferNote" class="small" role="status" hidden></p>
     <div class="progress" id="progress"></div>
 
     <div class="card">
@@ -551,7 +552,18 @@ body.bp-mode #printPlan{
 let step=1;
 const labels=["Activité","Localisation","Budget","Organisation","Objectifs","Résumé"];
 const state={};
-function startWizard(){
+let homeOfferChoice="";
+const homeOffers={
+  basic:{label:"Basique (29,90 €)",ctaId:"basicCtaBtn"},
+  advanced:{label:"Avancée (49,90 €)",ctaId:"advancedCtaBtn"}
+};
+function startWizard(plan){
+  homeOfferChoice=plan==="basic"||plan==="advanced"?plan:"";
+  const note=document.getElementById("chosenOfferNote");
+  note.hidden=!homeOfferChoice;
+  note.textContent=homeOfferChoice
+    ? "Offre "+homeOffers[homeOfferChoice].label+" sélectionnée. Commence par ton diagnostic gratuit, sans paiement à cette étape."
+    : "";
   document.getElementById("home").style.display="none";
   document.querySelectorAll(".section").forEach(s=>s.style.display="none");
   document.getElementById("wizard").style.display="block";
@@ -840,7 +852,12 @@ function runDiagnostic(){
 
   document.getElementById("wizard").style.display="none";
   document.getElementById("diagnostic").style.display="block";
-  window.scrollTo(0,0);
+  const offer=homeOffers[homeOfferChoice];
+  const button=offer && document.getElementById(offer.ctaId);
+  if(button){
+    button.focus({preventScroll:true});
+    button.scrollIntoView({block:"center"});
+  }else window.scrollTo(0,0);
 }
 
 function generateBusinessPlan(){
