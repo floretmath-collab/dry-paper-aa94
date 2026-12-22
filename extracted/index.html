@@ -272,7 +272,7 @@ body.bp-mode #printPlan{
       <p style="text-align:center">Décris ton idée en quelques mots</p>
       <textarea id="ideaStart" placeholder="Ex : Food truck grillades, salon de coiffure, boulangerie artisanale..."></textarea>
       <button class="btn btn-primary" onclick="startWizard()">Construire mon projet →</button>
-      <div class="badges"><span>Rapide</span><span>Simple</span><span>100% adapté à la Guadeloupe</span></div>
+      <div id="projectRecovery" hidden style="margin-top:16px;text-align:center"><button type="button" class="btn btn-ghost" id="resumeProject" hidden onclick="resumePaidProject()">Retrouver mon diagnostic payé</button><button type="button" class="btn btn-ghost" id="resumePayment" hidden onclick="resumePendingPayment()">Vérifier mon dernier paiement</button><p class="small">Disponible sur ce navigateur, sans repayer.</p></div><div class="badges"><span>Rapide</span><span>Simple</span><span>100% adapté à la Guadeloupe</span></div>
     </div>
   </div>
 </section>
@@ -1415,6 +1415,44 @@ function applyEntitlements(){
   }
 }
 
+const projectPendingKey="gwada_project_pending_v1", projectPaidKey="gwada_project_paid_v1";
+const projectWizardFields=["activityText","commune","implantation","rent","cash","maxInvest","finance","spent","org","people","hire","income","hours","mainActivity","launch","basketInput","openDays","foodCostPct","varCostPct","legalStatus","vatMode","priority","reinvest"];
+const projectFinancialFields=["fBasket","fDays","fFood","fVar","fRent","fFixed","fStaff","fOwner","fInitial"];
+function storedProject(key){try{return JSON.parse(localStorage.getItem(key)||"null")}catch{return null}}
+function projectSnapshot(){
+  collect();
+  const values=ids=>Object.fromEntries(ids.map(id=>[id,document.getElementById(id).value]));
+  return {version:1,wizard:values(projectWizardFields),financial:values(projectFinancialFields),activity:state.activity||"",territory:localStorage.getItem("gwadaprojet_territory")||"guadeloupe"};
+}
+function showProjectRecovery(){
+  const pending=storedProject(projectPendingKey),paid=storedProject(projectPaidKey);
+  document.getElementById("resumeProject").hidden=!(paid?.snapshot && getPurchasedPlan());
+  document.getElementById("resumePayment").hidden=!(pending?.sessionId && pending.sessionId!==paid?.sessionId);
+  document.getElementById("projectRecovery").hidden=document.getElementById("resumeProject").hidden&&document.getElementById("resumePayment").hidden;
+}
+function restoreProject(snapshot){
+  if(snapshot?.version!==1||!snapshot.wizard)return false;
+  for(const id of projectWizardFields)if(typeof snapshot.wizard[id]==="string")document.getElementById(id).value=snapshot.wizard[id];
+  state.activity=typeof snapshot.activity==="string"?snapshot.activity:"";
+  document.querySelectorAll(".choice-grid[data-name=activity] .choice").forEach(el=>el.classList.toggle("active",el.textContent===state.activity));
+  if(["guadeloupe","martinique","france","caraibe"].includes(snapshot.territory)) {localStorage.setItem("gwadaprojet_territory",snapshot.territory);const region=document.getElementById("gwada-territory-home");if(region)region.value=snapshot.territory;}
+  document.getElementById("home").style.display="none";
+  document.querySelectorAll(".section").forEach(s=>s.style.display="none");
+  homeOfferChoice="";runDiagnostic();
+  for(const id of projectFinancialFields)if(typeof snapshot.financial?.[id]==="string"&&snapshot.financial[id]!=="")document.getElementById(id).value=snapshot.financial[id];
+  recalcFinancials();applyEntitlements();
+  return true;
+}
+async function resumePaidProject(){
+  await verifyStoredEntitlement();
+  const saved=storedProject(projectPaidKey);
+  if(getPurchasedPlan()&&saved?.snapshot){restoreProject(saved.snapshot);scrollToPremiumContent();}
+  else alert("Accès non confirmé. Utilise le lien de ton paiement ou vérifie ton dernier paiement.");
+}
+async function resumePendingPayment(){
+  const pending=storedProject(projectPendingKey);
+  if(pending?.sessionId){const url=new URL(location.href);url.searchParams.set("payment","success");url.searchParams.set("session_id",pending.sessionId);location.assign(url.toString());}
+}
 function restoreAccount(){
   try{
     const a=JSON.parse(localStorage.getItem("gwada_account")||"null");
@@ -1450,7 +1488,9 @@ async function startStripeCheckout(){
       body:JSON.stringify({plan:selectedPlan,email,name})
     });
     const data=await res.json();
-    if(!res.ok || !data.url) throw new Error(data.error||"Impossible de démarrer le paiement.");
+    if(!res.ok || !data.url || !/^cs_/.test(data.session_id||"")) throw new Error(data.error||"Impossible de démarrer le paiement.");
+    // Save before leaving the page, so closing it during checkout is recoverable.
+    localStorage.setItem(projectPendingKey,JSON.stringify({sessionId:data.session_id,snapshot:projectSnapshot()}));
     window.location.assign(data.url);
   }catch(e){
     alert(e.message||"Paiement indisponible. Aucun accès n'a été débloqué.");
@@ -1466,11 +1506,16 @@ async function consumeStripeReturn(){
   try{
     const res=await fetch("/api/verify-payment?session_id="+encodeURIComponent(sessionId));
     const data=await res.json();
-    if(!res.ok || !data.token || !data.plan) throw new Error(data.error||"Paiement non confirmé.");
+    if(!res.ok || !data.token || !["basic","advanced"].includes(data.plan)) throw new Error(data.error||"Paiement non confirmé pour cette offre.");
     localStorage.setItem("gwada_entitlement_token",data.token);
     verifiedPlan=data.plan;
     selectedPlan=data.plan;
-    applyEntitlements();
+    const pending=storedProject(projectPendingKey),paid=storedProject(projectPaidKey);
+    const snapshot=pending?.sessionId===sessionId?pending.snapshot:paid?.sessionId===sessionId?paid.snapshot:null;
+    // Never associate a different order with this session.
+    if(snapshot){localStorage.setItem(projectPaidKey,JSON.stringify({sessionId,snapshot}));if(pending?.sessionId===sessionId)localStorage.removeItem(projectPendingKey);restoreProject(snapshot);}
+    else{localStorage.removeItem(projectPaidKey);applyEntitlements();}
+    showProjectRecovery();
     document.getElementById("successText").textContent=data.plan==="advanced"
       ?"Ton business plan personnalisé et ton PDF premium sont maintenant accessibles."
       :"Ton analyse complète et ton plan d'action sont maintenant accessibles.";
@@ -1516,6 +1561,10 @@ async function secureGenerateBusinessPlan(){
 function finishPurchase(){
   closeModal("successModal");
   applyEntitlements();
+  if(document.getElementById("diagnostic").style.display!=="block"){
+    const saved=storedProject(projectPaidKey);
+    if(!restoreProject(saved?.snapshot)){startWizard(selectedPlan);return;}
+  }
   if(selectedPlan==="advanced"){
     const adv=document.getElementById("advancedTools");
     if(adv) adv.scrollIntoView({behavior:"smooth",block:"center"});
@@ -1525,6 +1574,7 @@ window.addEventListener("load",async()=>{
   restoreAccount();
   const fromStripe=await consumeStripeReturn();
   if(!fromStripe) await verifyStoredEntitlement();
+  showProjectRecovery();
 });
 
 </script>
@@ -1600,3 +1650,4 @@ window.addEventListener("load",async()=>{
 
 </body>
 </html>
+
